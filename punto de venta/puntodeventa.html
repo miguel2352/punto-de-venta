@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Punto de Venta Premium</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/quagga/0.12.1/quagga.min.js"></script>
+  <style>
+    /* Transiciones generales */
+    *{transition:all .2s}
+    /* Fondo con gradiente */
+    body{background:linear-gradient(135deg,#f5f7fa 0%,#c3cfe2 100%)}
+    /* Animación de flash cuando se escanea */
+    .highlight{animation:flash .8s}
+    @keyframes flash{0%{background:#bbf7d0}100%{background:transparent}}
+    /* Estilo para el lector */
+    #scanner-view video, #scanner-view canvas {
+      width: 100%;
+      height: auto;
+      border-radius: 1rem;
+    }
+    #scanner-view canvas {
+        position: absolute;
+        top: 0;
+        left: 0;
+    }
+    .scanner-overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:50}
+  </style>
+</head>
+<body class="p-2 sm:p-4 font-sans">
+
+  <h1 class="text-2xl sm:text-3xl font-bold text-center mb-6 text-gray-800">📦 Punto de Venta Premium</h1>
+
+  <!-- Mensaje flotante -->
+  <div id="mensaje" class="fixed top-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-md shadow-lg bg-green-500 text-white hidden z-50"></div>
+
+  <!-- INVENTARIO -->
+  <section class="mb-8 max-w-5xl mx-auto bg-white rounded-xl shadow-xl p-4">
+    <h2 class="text-xl font-bold mb-3 text-gray-700">Inventario</h2>
+    <div class="flex flex-wrap gap-2 mb-3">
+      <input id="codigo" type="text" placeholder="Código" class="border border-gray-300 rounded-md px-3 py-2 w-full sm:w-32">
+      <input id="nombre" type="text" placeholder="Nombre" class="border border-gray-300 rounded-md px-3 py-2 w-full sm:w-44">
+      <input id="precio" type="number" placeholder="Precio" class="border border-gray-300 rounded-md px-3 py-2 w-full sm:w-24">
+      <input id="stock" type="number" placeholder="Stock" class="border border-gray-300 rounded-md px-3 py-2 w-full sm:w-24">
+      <button onclick="agregarProducto()" class="bg-green-500 hover:bg-green-600 text-white rounded-md px-4 py-2 w-full sm:w-auto">Agregar</button>
+      <button onclick="iniciarScanner('codigo')" class="bg-purple-500 hover:bg-purple-600 text-white rounded-md px-4 py-2 w-full sm:w-auto">📷 Escanear</button>
+    </div>
+    <div class="overflow-x-auto rounded-md">
+      <table class="w-full text-sm">
+        <thead class="bg-gray-100">
+          <tr>
+            <th class="p-2">Código</th><th class="p-2">Nombre</th>
+            <th class="p-2">Precio</th><th class="p-2">Stock</th><th class="p-2">Acciones</th>
+          </tr>
+        </thead>
+        <tbody id="tablaInventario" class="divide-y"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- CAJA -->
+  <section class="max-w-5xl mx-auto bg-white rounded-xl shadow-xl p-4">
+    <h2 class="text-xl font-bold mb-3 text-gray-700">Caja</h2>
+    <div class="flex gap-2 mb-3">
+      <input id="codigoVenta" type="text" placeholder="Código del producto" class="border border-gray-300 rounded-md px-3 py-2 flex-1">
+      <button onclick="agregarVenta()" class="bg-blue-500 hover:bg-blue-600 text-white rounded-md px-4 py-2">Añadir</button>
+      <button onclick="iniciarScanner('codigoVenta')" class="bg-purple-500 hover:bg-purple-600 text-white rounded-md px-4 py-2">📷 Escanear</button>
+    </div>
+    <div class="overflow-x-auto rounded-md">
+      <table class="w-full text-sm">
+        <thead class="bg-gray-100">
+          <tr>
+            <th class="p-2">Nombre</th><th class="p-2">Precio</th>
+            <th class="p-2">Cantidad</th><th class="p-2">Total</th>
+          </tr>
+        </thead>
+        <tbody id="tablaVentas" class="divide-y"></tbody>
+      </table>
+    </div>
+    <div class="text-right font-bold text-lg mt-4">
+      Total: $<span id="totalVenta">0</span>
+    </div>
+    <button onclick="generarPDF()" class="mt-4 bg-red-500 hover:bg-red-600 text-white rounded-md px-4 py-2">Generar PDF del día</button>
+  </section>
+
+  <!-- MODAL CÁMARA -->
+  <div id="scanner-container" class="scanner-overlay hidden">
+    <div id="scanner-view" class="relative w-11/12 max-w-md rounded-xl overflow-hidden">
+      <button onclick="detenerScanner()" class="absolute top-2 right-2 bg-red-600 hover:bg-red-700 text-white rounded-full px-3 py-1 text-sm z-10">✖</button>
+    </div>
+  </div>
+
+  <script>
+    let inventario = JSON.parse(localStorage.getItem('inventario')) || [];
+    let ventas = [];
+    let inputActivo = null;
+
+    const $ = id => document.getElementById(id);
+
+    const mostrarMensaje = txt => {
+      const el = $("mensaje");
+      el.innerText = txt;
+      el.classList.remove('hidden');
+      setTimeout(()=>el.classList.add('hidden'),2000);
+    };
+
+    const guardar = () => localStorage.setItem('inventario', JSON.stringify(inventario));
+
+    const renderInventario = () => {
+      const t = $("tablaInventario");
+      t.innerHTML = inventario.map((p,i)=>`
+        <tr class="hover:bg-gray-50">
+          <td class="p-2">${p.codigo}</td>
+          <td class="p-2">${p.nombre}</td>
+          <td class="p-2">$${p.precio}</td>
+          <td class="p-2">${p.stock}</td>
+          <td class="p-2"><button onclick="eliminarProducto(${i})" class="bg-red-400 hover:bg-red-500 text-white rounded px-2">X</button></td>
+        </tr>`).join('');
+    };
+
+    const agregarProducto = () => {
+      const cod = $("codigo").value.trim();
+      const nom = $("nombre").value.trim();
+      const pre = parseFloat($("precio").value);
+      const sto = parseInt($("stock").value);
+      if(!cod||!nom||isNaN(pre)||isNaN(sto)||sto < 0) return alert('Datos inválidos o stock negativo.');
+
+      const productoExistente = inventario.find(p => p.codigo === cod);
+
+      if (productoExistente) {
+        productoExistente.stock += sto;
+        mostrarMensaje('Stock de producto existente actualizado');
+      } else {
+        inventario.push({codigo:cod,nombre:nom,precio:pre,stock:sto});
+        mostrarMensaje('Producto agregado');
+      }
+      
+      guardar();
+      renderInventario();
+      ['codigo','nombre','precio','stock'].forEach(id=>$(id).value='');
+    };
+
+    const eliminarProducto = i => {
+      inventario.splice(i,1);
+      guardar();
+      renderInventario();
+    };
+
+    const agregarVenta = () => {
+      const cod = $("codigoVenta").value.trim();
+      const prod = inventario.find(p=>p.codigo===cod);
+      if(!prod||prod.stock<=0) return alert('Producto no encontrado o sin stock');
+      prod.stock--;
+      let v = ventas.find(v=>v.codigo===cod);
+      v ? v.cantidad++ : ventas.push({codigo:prod.codigo,nombre:prod.nombre,precio:prod.precio,cantidad:1});
+      guardar();
+      renderInventario();
+      renderVentas();
+      mostrarMensaje('Producto vendido');
+      $("codigoVenta").value='';
+    };
+
+    const renderVentas = () => {
+      const t = $("tablaVentas");
+      let tot = 0;
+      t.innerHTML = ventas.map(v=>{
+        const sub = v.precio*v.cantidad;
+        tot+=sub;
+        return `<tr class="highlight">
+          <td class="p-2">${v.nombre}</td>
+          <td class="p-2">$${v.precio}</td>
+          <td class="p-2">${v.cantidad}</td>
+          <td class="p-2">$${sub}</td>
+        </tr>`;
+      }).join('');
+      $("totalVenta").innerText = tot;
+    };
+
+    const generarPDF = () => {
+      const {jsPDF} = window.jspdf;
+      const doc = new jsPDF();
+      doc.text('Reporte de Ventas',10,10);
+      let y=20,tot=0;
+      ventas.forEach(v=>{
+        const sub=v.precio*v.cantidad;
+        tot+=sub;
+        doc.text(`
+${v.nombre} x${v.cantidad} - $${sub}`,10,y);
+        y+=10;
+      });
+      doc.text(`
+TOTAL: $${tot}`,10,y+10);
+      doc.save('ventas.pdf');
+      ventas=[];renderVentas();
+    };
+
+    /* Quagga */
+    const iniciarScanner = id => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        alert('Tu navegador no soporta el acceso a la cámara.');
+        return;
+      }
+      if (window.isSecureContext === false) {
+          alert('El acceso a la cámara requiere una conexión segura (HTTPS). Para probarlo, sirve este archivo desde un servidor web local.');
+          return;
+      }
+
+      inputActivo = $(id);
+      $("scanner-container").classList.remove('hidden');
+      
+      Quagga.init({
+        inputStream: {
+          type: 'LiveStream',
+          target: $("scanner-view"),
+          constraints: {
+            width: { min: 640 },
+            height: { min: 480 },
+            facingMode: 'environment'
+          }
+        },
+        locator: {
+            patchSize: "medium",
+            halfSample: true
+        },
+        numOfWorkers: navigator.hardwareConcurrency || 4,
+        decoder: {
+          readers: ['ean_reader', 'code_128_reader', 'upc_reader', 'upc_e_reader']
+        },
+        locate: true
+      }, err => {
+        if (err) {
+          console.error(err);
+          alert('Error al iniciar la cámara. Asegúrate de dar permisos y que no esté siendo usada por otra app.');
+          detenerScanner();
+          return;
+        }
+        Quagga.start();
+      });
+
+      Quagga.onProcessed(result => {
+          const drawingCtx = Quagga.canvas.ctx.overlay;
+          const drawingCanvas = Quagga.canvas.dom.overlay;
+
+          if (result) {
+              if (result.boxes) {
+                  drawingCtx.clearRect(0, 0, parseInt(drawingCanvas.getAttribute("width")), parseInt(drawingCanvas.getAttribute("height")));
+                  result.boxes.filter(box => box !== result.box).forEach(box => {
+                      Quagga.ImageDebug.drawPath(box, { x: 0, y: 1 }, drawingCtx, { color: "#00FF00", lineWidth: 4 });
+                  });
+              }
+
+              if (result.box) {
+                  Quagga.ImageDebug.drawPath(result.box, { x: 0, y: 1 }, drawingCtx, { color: "#0000FF", lineWidth: 4 });
+              }
+
+              if (result.codeResult && result.codeResult.code) {
+                  Quagga.ImageDebug.drawPath(result.line, { x: 'x', y: 'y' }, drawingCtx, { color: '#FF0000', lineWidth: 4 });
+              }
+          }
+      });
+
+      Quagga.onDetected(d => {
+        const code = d.codeResult.code;
+        // Expresión regular para verificar si el código contiene solo números
+        const isNumeric = /^\d+$/.test(code);
+
+        // Si el código es puramente numérico, lo procesamos
+        if (isNumeric) {
+          if (inputActivo) {
+            inputActivo.value = code;
+            mostrarMensaje('Código numérico detectado');
+            detenerScanner();
+          }
+        }
+        // Si el código contiene letras u otros símbolos, la función no hace nada y Quagga sigue escaneando.
+      });
+    };
+
+    const detenerScanner = () => {
+      Quagga.offProcessed();
+      Quagga.offDetected();
+      Quagga.stop();
+      $("scanner-container").classList.add('hidden');
+    };
+
+    renderInventario();
+  </script>
+</body>
+</html>
